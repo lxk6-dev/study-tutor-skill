@@ -17,7 +17,7 @@
 | 动手题 | 代码块改一个数 / 词猜结果；知识块举反例、解释现象、代入数字 |
 | 费曼反向 | 用自己的话讲给“萌新”听，AI 只挑错 |
 | 错题本 | 每次批改记入 `state/wrongbook.md`，复测通过标 ✅ |
-| 术语表 | 英文词 / 符号首次出现给原文+中文，登记 `references/glossary.md`（含 89 条示例条目） |
+| 术语表 | 英文词 / 符号首次出现给原文+中文，登记 `state/glossary.md`（空表，学的时候按需往里填） |
 | 续学 | `state/progress.md` 记录当前课程和每块状态 ⬜ / 📖 / ✅，下次从断点继续 |
 
 ## 目录结构
@@ -26,12 +26,11 @@
 study-tutor/
 ├── SKILL.md                      # 主文件：流程 + 12 条硬性约束 + 固定输出顺序
 ├── references/
-│   ├── templates.md              # 代码块 / 知识块模板、批改、抽查、动手题、费曼反向
-│   ├── glossary.md               # 术语表（89 条）
-│   └── example-heatmap-79.md     # 代码块示例：heatmap 79 行 → 12 块
+│   └── templates.md              # 代码块 / 知识块模板、批改、抽查、动手题、费曼反向
 └── state/
     ├── progress.md               # 进度
-    └── wrongbook.md              # 错题本
+    ├── wrongbook.md              # 错题本
+    └── glossary.md               # 术语表（空表，按需填）
 ```
 
 ## 怎么用
@@ -44,7 +43,3 @@ study-tutor/
 
 - 按段学懂 / 继续上次 / 考我 / 用私教方式讲
 - 适用任意学科：代码、概念知识点、公式、英语单词、文档段落、软件操作、游戏引擎知识…
-
-## 已做样例
-
-- `references/example-heatmap-79.md`：React Three Fiber 热力图组件 79 行 → 12 块（★ / ★★ / ★★★）
