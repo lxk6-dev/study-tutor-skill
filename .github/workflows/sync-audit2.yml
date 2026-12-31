@@ -1,0 +1,26 @@
+name: sync-audit2
+on:
+  push:
+    paths:
+      - .github/workflows/sync-audit2.yml
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://aka.doubaocdn.com/s/ltAcgJDsNR -o SKILL.md
+          curl -fsSL https://aka.doubaocdn.com/s/v6CYdM8VOv -o references/checklist.md
+          curl -fsSL https://aka.doubaocdn.com/s/EUthCOXpfC -o references/templates.md
+          curl -fsSL https://aka.doubaocdn.com/s/HwLmxEhk9o -o README.md
+          curl -fsSL https://aka.doubaocdn.com/s/pe8RYv6hc7 -o state/question-bank.md
+          curl -fsSL https://aka.doubaocdn.com/s/M19cUXL1Ic -o state/progress.md
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add SKILL.md references/checklist.md references/templates.md README.md state/question-bank.md state/progress.md
+            git commit -m "docs: fix remaining study-tutor audit issues"
+            git push
+          fi
