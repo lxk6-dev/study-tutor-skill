@@ -210,6 +210,26 @@ def check_progress(root: Path) -> tuple[list[str], dict[str, int]]:
     return errors, summary
 
 
+def check_new_rules(root: Path) -> list[str]:
+    """检查新规则需要的结构字段；语义正确性仍靠 checklist 人工核对。"""
+    errors: list[str] = []
+    path = root / "state" / "progress.md"
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    required = {
+        "## 学习小结": "缺少「## 学习小结」栏目",
+        "## 间隔调整记录": "缺少「## 间隔调整记录」栏目",
+        "月度抽测": "找不到「月度抽测」规则",
+        "预猜规则生效日": "找不到「预猜规则生效日」",
+        "旧块免预猜": "找不到「旧块免预猜」说明",
+    }
+    for needle, msg in required.items():
+        if needle not in text:
+            errors.append(f"progress.md：{msg}")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查 study-tutor 状态文件")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -225,6 +245,7 @@ def main() -> int:
 
     prog_errors, prog_summary = check_progress(root)
     errors += prog_errors
+    errors += check_new_rules(root)
 
     # 题库统计（当前非归档题）
     blocks: dict[str, dict[str, int]] = collections.defaultdict(lambda: {"total": 0, "review": 0, "diagnostic": 0, "d0": 0})
@@ -237,6 +258,7 @@ def main() -> int:
             blocks[block]["diagnostic"] += 1
         else:
             blocks[block]["d0"] += 1
+    preguess = sum(1 for c in active_rows if "预猜" in c[3])
 
     print("=== study-tutor check_state ===")
     print(f"根目录：{root}")
@@ -247,13 +269,14 @@ def main() -> int:
         print(f"  - {block}：共 {s['total']} 题；复测/重测 {s['review']}；诊断 {s['diagnostic']}；当堂/其他 {s['d0']}")
     if prog_summary:
         print(f"进度：抽查计数 {prog_summary.get('抽查计数', '?')}/3")
+    print(f"预猜题：{preguess}（新块应有 1–2 道；旧块按「旧块免预猜」豁免）")
 
     if errors:
         print("\n❌ 校验失败：")
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用和进度基础字段均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
     return 0
 
 
