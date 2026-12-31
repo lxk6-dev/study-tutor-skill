@@ -42,6 +42,7 @@ study-tutor/
 ├── SKILL.md
 ├── README.md
 ├── references/
+│   ├── checklist.md       # 每轮检查清单
 │   └── templates.md
 ├── scripts/
 │   └── check_state.py      # 状态自检脚本
@@ -61,7 +62,7 @@ study-tutor/
 
 ## 状态自检
 
-运行：
+每轮开课前先按 `references/checklist.md` 逐项检查；运行：
 
 ```bash
 python3 scripts/check_state.py
