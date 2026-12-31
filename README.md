@@ -43,6 +43,8 @@ study-tutor/
 ├── README.md
 ├── references/
 │   └── templates.md
+├── scripts/
+│   └── check_state.py      # 状态自检脚本
 └── state/
     ├── progress.md          # 学习进度（空白模板）
     ├── knowledge-map.md     # 概念级知识档案（空白模板）
@@ -56,6 +58,16 @@ study-tutor/
 1. 把 `study-tutor` 文件夹放进你的技能目录（例如 `.doubao/agent_mode/workspace/.user_skills/`）。
 2. 对 AI 说：「用 study-tutor 教我这份材料」/「继续上次」/「考我」。
 3. 新学科先做入学诊断；已有档案则先做到期复测与前置诊断；给出材料后，AI 会先给切块列表让你确认，再一块一块开讲。
+
+## 状态自检
+
+运行：
+
+```bash
+python3 scripts/check_state.py
+```
+
+脚本只读检查：概念状态是否合法、前置引用是否存在且无环、跨块前置是否满足、题库 12 列是否完整、题号是否重复、概念 ID 是否能解析、费曼评分点是否齐全、抽查计数是否超过 3。通过时退出码为 0；失败时列出具体错误并以退出码 1 结束。
 
 ## 数据说明
 
