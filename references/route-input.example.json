@@ -60,5 +60,12 @@
     "daily_budget_groups": 2,
     "merge_blocks_per_group": 2,
     "study_days_per_week": 7
+  },
+  "exam_policy": {
+    "enabled": true,
+    "stage_quiz_every_blocks": 5,
+    "big_exam_at_phase_end": true,
+    "stage_quiz_replaces_review": false,
+    "big_exam_replaces_review": true
   }
 }

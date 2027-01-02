@@ -460,8 +460,15 @@ def check_learning_route(root: Path) -> list[str]:
         if not re.search(r"\d+\s*组", values.get("复测预算：", "")):
             errors.append(f"{prefix}复测预算必须包含「N 组」：{values.get('复测预算：', '')}")
         schedule_check = values.get("排程校验：", "")
-        if "复测峰值" not in schedule_check or "日历跨度" not in schedule_check:
-            errors.append(f"{prefix}排程校验必须写复测峰值和日历跨度（由 plan_route.py 输出）：{schedule_check}")
+        if (
+            "复测峰值" not in schedule_check
+            or "日历跨度" not in schedule_check
+            or "阶段测验" not in schedule_check
+            or ("阶段大卷" not in schedule_check and "阶段小测" not in schedule_check)
+        ):
+            errors.append(
+                f"{prefix}排程校验必须写复测峰值、阶段测验场次（阶段小测 / 阶段大卷）和日历跨度（由 plan_route.py 输出）：{schedule_check}"
+            )
 
         stage = values.get("路线阶段：", "").strip()
         if stage not in ("内容快速路线初稿", "专项个人路线（已校准）"):
