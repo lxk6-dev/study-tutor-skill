@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "updated_at": null,
+  "params": {
+    "learn_rate": 0.18,
+    "guess": 0.2,
+    "slip": 0.1,
+    "min_half_life": 0.5,
+    "max_half_life": 180.0
+  },
+  "concepts": {}
+}

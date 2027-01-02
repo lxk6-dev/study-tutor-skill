@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import json
 import re
 import sys
 from pathlib import Path
@@ -233,16 +234,17 @@ def check_progress(root: Path) -> tuple[list[str], dict[str, int]]:
             errors.append(f"progress.md：抽查计数 {n}/3 超过 3")
     else:
         errors.append("progress.md：找不到「抽查计数：x/3」")
+    is_template = "progress — study-tutor 进度（空白模板）" in text
     m = re.search(r"上次同步日期：\s*(\d{4}-\d{2}-\d{2})", text)
     if m:
         try:
             dt.date.fromisoformat(m.group(1))
         except ValueError:
             errors.append(f"progress.md：上次同步日期格式无效：{m.group(1)}")
-    elif "上次同步日期：" in text and ("填写" in text or "YYYY" in text):
+    elif is_template and "上次同步日期：" in text:
         pass  # 空白模板允许占位符
     else:
-        errors.append("progress.md：找不到「上次同步日期：YYYY-MM-DD」")
+        errors.append("progress.md：找不到有效的「上次同步日期：YYYY-MM-DD」")
     return errors, summary
 
 
@@ -393,7 +395,7 @@ def check_learning_route(root: Path) -> list[str]:
 
     top_labels = (
         "范围：", "总块数：", "启动日：", "路线容量：", "每日新块上限：", "复测预算：",
-        "新学红线：", "结课验收：", "本周已开新块：", "内容画像：", "路线阶段：",
+        "排程校验：", "新学红线：", "结课验收：", "本周已开新块：", "内容画像：", "路线阶段：",
         "自动记录来源：", "校准节拍：", "下次校准：", "上次轻校准：", "上次整校准：", "状态：",
     )
     profile_labels = (
@@ -440,6 +442,26 @@ def check_learning_route(root: Path) -> list[str]:
 
         if is_template:
             continue
+
+        start_val = values.get("启动日：", "").strip()
+        start_match = re.match(r"^(\d{4}-\d{2}-\d{2})(?!\d)", start_val)
+        if not start_match:
+            errors.append(f"{prefix}启动日必须以具体日期 YYYY-MM-DD 开头：{start_val}")
+        else:
+            try:
+                dt.date.fromisoformat(start_match.group(1))
+            except ValueError:
+                errors.append(f"{prefix}启动日日期无效：{start_match.group(1)}")
+        cap_val = values.get("路线容量：", "").strip()
+        if not re.search(r"每周\s*\d+", cap_val) or "波次" not in cap_val:
+            errors.append(f"{prefix}路线容量必须写「每周 N 个波次 = N 个新块槽位」：{cap_val}")
+        if not re.search(r"\d+", values.get("每日新块上限：", "")):
+            errors.append(f"{prefix}每日新块上限必须包含数字")
+        if not re.search(r"\d+\s*组", values.get("复测预算：", "")):
+            errors.append(f"{prefix}复测预算必须包含「N 组」：{values.get('复测预算：', '')}")
+        schedule_check = values.get("排程校验：", "")
+        if "复测峰值" not in schedule_check or "日历跨度" not in schedule_check:
+            errors.append(f"{prefix}排程校验必须写复测峰值和日历跨度（由 plan_route.py 输出）：{schedule_check}")
 
         stage = values.get("路线阶段：", "").strip()
         if stage not in ("内容快速路线初稿", "专项个人路线（已校准）"):
@@ -498,6 +520,60 @@ def check_learning_route(root: Path) -> list[str]:
     return errors
 
 
+def check_mastery_model(root: Path, concept_statuses: dict[str, str]) -> list[str]:
+    """检查 mastery-model.json 的结构、概率范围与知识档案同步状态。"""
+    errors: list[str] = []
+    path = root / "state" / "mastery-model.json"
+    if not path.exists():
+        return [f"缺少文件：{path}（运行 python3 scripts/mastery_model.py --root {root} sync）"]
+    try:
+        model = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"mastery-model.json 不是合法 JSON：{exc}"]
+    if not isinstance(model, dict):
+        return ["mastery-model.json 顶层必须是对象"]
+    if model.get("version") != 1:
+        errors.append("mastery-model.json 的 version 必须是 1")
+    concepts = model.get("concepts")
+    if not isinstance(concepts, dict):
+        errors.append("mastery-model.json 的 concepts 必须是对象")
+        return errors
+    for cid, item in concepts.items():
+        if not isinstance(item, dict):
+            errors.append(f"mastery-model {cid}：条目必须是对象")
+            continue
+        if cid not in concept_statuses:
+            errors.append(f"mastery-model {cid}：概念 ID 在 knowledge-map 中不存在")
+            continue
+        p = item.get("p_mastery")
+        if not isinstance(p, (int, float)) or isinstance(p, bool) or not (0 <= p <= 1):
+            errors.append(f"mastery-model {cid}：p_mastery 必须是 0–1 的数字")
+        h = item.get("half_life_days")
+        if not isinstance(h, (int, float)) or isinstance(h, bool) or h <= 0 or h > 365:
+            errors.append(f"mastery-model {cid}：half_life_days 必须在 (0, 365] 天")
+        updates = item.get("updates")
+        if not isinstance(updates, int) or isinstance(updates, bool) or updates < 0:
+            errors.append(f"mastery-model {cid}：updates 必须是非负整数")
+        last_seen = item.get("last_seen")
+        if last_seen is not None:
+            if not isinstance(last_seen, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", last_seen):
+                errors.append(f"mastery-model {cid}：last_seen 必须是 YYYY-MM-DD 或 null")
+            else:
+                try:
+                    dt.date.fromisoformat(last_seen)
+                except ValueError:
+                    errors.append(f"mastery-model {cid}：last_seen 日期无效：{last_seen}")
+        if item.get("status") != concept_statuses.get(cid):
+            errors.append(f"mastery-model {cid}：状态与 knowledge-map 不一致（先运行 sync）")
+        if not str(item.get("block", "")).strip():
+            errors.append(f"mastery-model {cid}：缺少 block")
+        if not str(item.get("last_result", "")).strip():
+            errors.append(f"mastery-model {cid}：缺少 last_result")
+        if updates > 0 and last_seen is None:
+            errors.append(f"mastery-model {cid}：updates>0 但 last_seen 为空")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查 study-tutor 状态文件")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -515,6 +591,7 @@ def main() -> int:
     errors += prog_errors
     errors += check_new_rules(root)
     errors += check_learning_route(root)
+    errors += check_mastery_model(root, statuses)
 
     # 题库统计（当前非归档题）
     blocks: dict[str, dict[str, int]] = collections.defaultdict(lambda: {"total": 0, "review": 0, "diagnostic": 0, "d0": 0})
@@ -545,7 +622,7 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、逐项目学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 完成度校准字段）、学习记录表、路线校准记录、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、逐项目学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 完成度校准字段）、学习记录表、路线校准记录、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界、掌握模型（概率范围 / 半衰期 / 知识档案同步）均正常。")
     return 0
 
 
