@@ -39,6 +39,42 @@ def parse_date(text: str) -> dt.date | None:
         return None
 
 
+PLACEHOLDER_VALUES = {
+    "待补", "待生成", "待定", "待记录", "待填写", "待首块完成", "待完成",
+    "暂无", "……", "...", "…", "—", "-", "?", "？",
+}
+BLOCK_DONE_RE = re.compile(r"^第\s*\d+\s*块后$")
+
+
+def is_placeholder(value: str) -> bool:
+    """判断字段是否仍是没有实际内容的占位文本。"""
+    v = value.strip()
+    if not v:
+        return True
+    if v in PLACEHOLDER_VALUES:
+        return True
+    core = v.strip("（）()【】[] ").strip()
+    if core in PLACEHOLDER_VALUES:
+        return True
+    if (v.startswith("（待") and v.endswith("）")) or (v.startswith("(待") and v.endswith(")")):
+        return True
+    if v.startswith("待") and len(v) <= 6:
+        return True
+    if "YYYY" in v:
+        return True
+    return False
+
+
+def get_section(text: str, heading: str) -> str | None:
+    """取某个顶层 `## heading` 到下一个 `## ` 之间的内容。"""
+    m = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
+    if not m:
+        return None
+    tail = text[m.end():]
+    nxt = re.search(r"^## ", tail, re.M)
+    return tail[:nxt.start()] if nxt else tail
+
+
 def check_knowledge_map(root: Path) -> tuple[list[str], dict[str, str], dict[str, list[str]], int]:
     errors: list[str] = []
     path = root / "state" / "knowledge-map.md"
@@ -218,6 +254,7 @@ def check_new_rules(root: Path) -> list[str]:
         return []
     text = path.read_text(encoding="utf-8")
     required = {
+        "## 学习记录": "缺少「## 学习记录」栏目",
         "## 学习小结": "缺少「## 学习小结」栏目",
         "## 间隔调整记录": "缺少「## 间隔调整记录」栏目",
         "月度抽测": "找不到「月度抽测」规则",
@@ -262,43 +299,125 @@ def _route_value(line: str, label: str) -> str:
 
 
 def check_learning_route(root: Path) -> list[str]:
-    """按项目检查 progress.md 的「学习路线契约」，并检查顶层路线校准记录。"""
+    """按项目检查学习路线契约、学习记录与路线校准记录。"""
     errors: list[str] = []
     path = root / "state" / "progress.md"
     if not path.exists():
         return []
     text = path.read_text(encoding="utf-8")
     is_template = "progress — study-tutor 进度（空白模板）" in text
+
+    # ---- 学习记录表 ----
+    learning_by_project: dict[str, list[list[str]]] = collections.defaultdict(list)
+    learning_section = get_section(text, "学习记录")
+    if learning_section is None:
+        errors.append("progress.md：缺少顶层「## 学习记录」栏目")
+    else:
+        learning_cols = ["项目", "块", "结果", "首测正确", "重讲次数", "提示次数", "错题概念/错因", "费曼", "复测/欠账"]
+        lines = learning_section.splitlines()
+        hi = next((i for i, ln in enumerate(lines) if (table_cells(ln) or [""])[0] == "项目"), -1)
+        header = table_cells(lines[hi]) if hi >= 0 else None
+        if not header:
+            errors.append("progress.md：学习记录缺少表头「| 项目 | 块 | 结果 | 首测正确 | 重讲次数 | 提示次数 | 错题概念/错因 | 费曼 | 复测/欠账 |」")
+        elif header != learning_cols:
+            errors.append("progress.md：学习记录表头必须是 项目 / 块 / 结果 / 首测正确 / 重讲次数 / 提示次数 / 错题概念\\/错因 / 费曼 / 复测\\/欠账 九列")
+        elif not is_template:
+            for ln in lines[hi + 1:]:
+                cells = table_cells(ln)
+                if not cells or all(set(c) <= set("-: ") for c in cells):
+                    continue
+                if cells[0] == "项目" or cells[0].startswith(("（", "(")):
+                    continue
+                if len(cells) != 9:
+                    errors.append(f"progress.md：学习记录行不是 9 列：{ln.strip()}")
+                    continue
+                if any(is_placeholder(c) for c in cells):
+                    errors.append(f"progress.md：学习记录行存在空值或占位符：{ln.strip()}")
+                    continue
+                m = re.fullmatch(r"(\d+)/(\d+)", cells[3])
+                if not m or int(m.group(1)) > int(m.group(2)):
+                    errors.append(f"progress.md：学习记录「首测正确」必须写成 答对/总题数（如 5/6）：{ln.strip()}")
+                if not re.fullmatch(r"\d+", cells[4]):
+                    errors.append(f"progress.md：学习记录「重讲次数」必须是非负整数：{ln.strip()}")
+                if not re.fullmatch(r"\d+", cells[5]):
+                    errors.append(f"progress.md：学习记录「提示次数」必须是非负整数：{ln.strip()}")
+                learning_by_project[cells[0].strip()].append(cells)
+
+    # ---- 路线校准记录表 ----
+    cal_by_project: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    cal_section = get_section(text, "路线校准记录")
+    if cal_section is None:
+        errors.append("progress.md：缺少顶层「## 路线校准记录」栏目")
+    else:
+        cal_cols = ["校准时已完成块", "项目", "类型", "触发", "依据记录", "调整", "新预计"]
+        lines = cal_section.splitlines()
+        hi = next((i for i, ln in enumerate(lines) if (table_cells(ln) or [""])[0] == "校准时已完成块"), -1)
+        header = table_cells(lines[hi]) if hi >= 0 else None
+        if not header:
+            errors.append("progress.md：路线校准记录缺少表头「| 校准时已完成块 | 项目 | 类型 | 触发 | 依据记录 | 调整 | 新预计 |」")
+        elif header != cal_cols:
+            errors.append("progress.md：路线校准记录表头必须是 校准时已完成块 / 项目 / 类型 / 触发 / 依据记录 / 调整 / 新预计 七列")
+        elif not is_template:
+            for ln in lines[hi + 1:]:
+                cells = table_cells(ln)
+                if not cells or all(set(c) <= set("-: ") for c in cells):
+                    continue
+                if cells[0] == "校准时已完成块" or cells[0].startswith(("（", "(")):
+                    continue
+                if len(cells) != 7:
+                    errors.append(f"progress.md：路线校准记录行不是 7 列：{ln.strip()}")
+                    continue
+                if any(is_placeholder(c) for c in cells):
+                    errors.append(f"progress.md：路线校准记录行存在空值或占位符：{ln.strip()}")
+                    continue
+                marker, project, kind, trigger, basis, adjust, new_eta = cells
+                if not BLOCK_DONE_RE.fullmatch(marker):
+                    errors.append(f"progress.md：路线校准记录「校准时已完成块」必须写「第 N 块后」，不写日期：{ln.strip()}")
+                if kind not in ("轻校准", "整校准"):
+                    errors.append(f"progress.md：路线校准记录「类型」只能是 轻校准 / 整校准：{ln.strip()}")
+                elif kind == "轻校准" and "每完成 1 块" not in trigger:
+                    errors.append(f"progress.md：轻校准的触发必须是「每完成 1 块」：{ln.strip()}")
+                elif kind == "整校准" and not ("每完成 3 个新块" in trigger or "阶段末" in trigger):
+                    errors.append(f"progress.md：整校准的触发必须是「每完成 3 个新块」或「阶段末」：{ln.strip()}")
+                cal_by_project[(project.strip(), kind)].add(marker.strip())
+
     m = re.search(r"^## 学习路线契约\s*$", text, re.M)
     if not m:
-        return ["progress.md：缺少「## 学习路线契约」栏目"]
+        return errors + ["progress.md：缺少「## 学习路线契约」栏目"]
     tail = text[m.end():]
     nxt = re.search(r"^## ", tail, re.M)
     section = tail[:nxt.start()] if nxt else tail
     projects = _route_projects(section)
     if not projects:
-        return ["progress.md：学习路线契约下没有「### 项目名」路线块"]
+        return errors + ["progress.md：学习路线契约下没有「### 项目名」路线块"]
 
     top_labels = (
         "范围：", "总块数：", "启动日：", "路线容量：", "每日新块上限：", "复测预算：",
         "新学红线：", "结课验收：", "本周已开新块：", "内容画像：", "路线阶段：",
-        "自动记录来源：", "校准节拍：", "上次校准：", "状态：",
+        "自动记录来源：", "校准节拍：", "下次校准：", "上次轻校准：", "上次整校准：", "状态：",
     )
     profile_labels = (
-        "专项目标与验收：", "内容块与概念清单：", "前置依赖：", "块负荷",
+        "专项目标与验收：", "内容块与概念清单：", "前置依赖：", "块负荷（初始估计）：",
         "过关证据：", "复测制度：", "排班约束：", "自动记录与校准：",
     )
 
     for project_name, project_text in projects:
         prefix = f"progress.md：学习路线契约「{project_name}」"
+        values: dict[str, str] = {}
         for label in top_labels:
             line = _route_field(project_text, label)
             if line is None:
                 errors.append(f"{prefix}缺少字段「{label}」")
                 continue
             value = _route_value(line, label)
-            if not value and not is_template and label != "内容画像：":
-                errors.append(f"{prefix}字段「{label}」为空")
+            values[label] = value
+            if label == "内容画像：":
+                continue
+            if not is_template:
+                if not value:
+                    errors.append(f"{prefix}字段「{label}」为空")
+                elif is_placeholder(value):
+                    errors.append(f"{prefix}字段「{label}」仍是占位符：{value}")
 
         pm = re.search(r"^- 内容画像：\s*$", project_text, re.M)
         if pm:
@@ -311,79 +430,71 @@ def check_learning_route(root: Path) -> list[str]:
                     errors.append(f"{prefix}内容画像缺少字段「{label}」")
                     continue
                 value = _route_value(line, label)
-                if not value and not is_template:
-                    errors.append(f"{prefix}内容画像字段「{label}」为空")
+                if not is_template:
+                    if not value:
+                        errors.append(f"{prefix}内容画像字段「{label}」为空")
+                    elif is_placeholder(value):
+                        errors.append(f"{prefix}内容画像字段「{label}」仍是占位符：{value}")
         else:
             errors.append(f"{prefix}缺少「内容画像：」小标题")
 
-        stage_line = _route_field(project_text, "路线阶段：")
-        stage = _route_value(stage_line, "路线阶段：") if stage_line else ""
-        if stage:
-            if "初稿" in stage and "已校准" in stage:
-                errors.append(f"{prefix}路线阶段不能同时写初稿和已校准，只能选一个")
-            elif stage.startswith("内容快速路线初稿"):
-                pass
-            elif stage.startswith("专项个人路线（已校准"):
-                sm = re.search(r"已校准\s*(\d{4}-\d{2}-\d{2})", stage)
-                if not sm:
-                    errors.append(f"{prefix}「已校准」路线阶段必须写日期：专项个人路线（已校准 YYYY-MM-DD）")
-                else:
-                    try:
-                        dt.date.fromisoformat(sm.group(1))
-                    except ValueError:
-                        errors.append(f"{prefix}路线阶段已校准日期无效：{sm.group(1)}")
-                last = _route_field(project_text, "上次校准：")
-                last_val = _route_value(last, "上次校准：") if last else ""
-                if not re.search(r"\d{4}-\d{2}-\d{2}", last_val):
-                    errors.append(f"{prefix}标为已校准时，上次校准必须写具体日期")
-            else:
-                errors.append(f"{prefix}路线阶段只能写 内容快速路线初稿 或 专项个人路线（已校准 YYYY-MM-DD）")
+        if is_template:
+            continue
 
-        last_line = _route_field(project_text, "上次校准：")
-        if last_line:
-            last_val = _route_value(last_line, "上次校准：")
-            date_match = re.search(r"\d{4}-\d{2}-\d{2}", last_val)
-            if date_match:
-                try:
-                    dt.date.fromisoformat(date_match.group(0))
-                except ValueError:
-                    errors.append(f"{prefix}上次校准日期无效：{date_match.group(0)}")
-            elif not any(x in last_val for x in ("未校准", "待校准", "YYYY", "（", "(")):
-                errors.append(f"{prefix}上次校准必须写日期或 未校准 / 待校准")
+        stage = values.get("路线阶段：", "").strip()
+        if stage not in ("内容快速路线初稿", "专项个人路线（已校准）"):
+            errors.append(f"{prefix}路线阶段只能写 内容快速路线初稿 或 专项个人路线（已校准），不能带日期、斜杠或说明：{stage}")
+        last_light = values.get("上次轻校准：", "").strip()
+        last_full = values.get("上次整校准：", "").strip()
+        for label, val in (("上次轻校准：", last_light), ("上次整校准：", last_full)):
+            if val != "未校准" and not BLOCK_DONE_RE.fullmatch(val):
+                errors.append(f"{prefix}{label}只能写 未校准 或 第 N 块后：{val}")
+        if stage == "专项个人路线（已校准）":
+            if not BLOCK_DONE_RE.fullmatch(last_full) or last_full == "未校准":
+                errors.append(f"{prefix}已校准路线必须写「上次整校准：第 N 块后」")
+            if not BLOCK_DONE_RE.fullmatch(last_light):
+                errors.append(f"{prefix}已校准路线必须写「上次轻校准：第 N 块后」")
+            if project_name not in learning_by_project:
+                errors.append(f"{prefix}标为已校准但「学习记录」中没有该项目的真实记录")
+            if last_full not in cal_by_project.get((project_name, "整校准"), set()):
+                errors.append(f"{prefix}上次整校准「{last_full}」在「路线校准记录」中没有对应的真实整校准行")
+        elif last_full != "未校准":
+            errors.append(f"{prefix}路线阶段仍为初稿时，上次整校准不能写「{last_full}」")
 
-        for m2 in re.finditer(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", project_text):
+        if last_light != "未校准" and last_light not in cal_by_project.get((project_name, "轻校准"), set()):
+            errors.append(f"{prefix}上次轻校准「{last_light}」在「路线校准记录」中没有对应的真实轻校准行")
+
+        cadence = values.get("校准节拍：", "")
+        if "每完成 1 块" not in cadence or not re.search(r"每(?:累计)?完成\s*3\s*个新块", cadence):
+            errors.append(f"{prefix}校准节拍必须写「每完成 1 块轻校准；每完成（累计）3 个新块整校准」")
+        if "自然日" in cadence and "不按自然日" not in cadence:
+            errors.append(f"{prefix}校准节拍不能按自然日触发；只按完成度")
+        if re.search(r"每\s*(?:7|30)\s*天", cadence):
+            errors.append(f"{prefix}校准节拍不能写「每 7 天 / 每 30 天」这类时间触发；只按完成块")
+
+        next_cal = values.get("下次校准：", "")
+        if "第" not in next_cal or "块后" not in next_cal:
+            errors.append(f"{prefix}下次校准必须写「完成第 N 块后」")
+
+        m2 = re.search(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", project_text)
+        if not m2:
+            errors.append(f"{prefix}本周已开新块必须写成 数字/数字（如 0/8）")
+        else:
             used, cap = int(m2.group(1)), int(m2.group(2))
             if used > cap:
                 errors.append(f"{prefix}本周已开新块 {used}/{cap} 超过容量")
 
         for label in ("新学红线：", "结课验收："):
-            line = _route_field(project_text, label)
-            if not line:
-                continue
-            value = _route_value(line, label)
+            value = values.get(label, "")
             dates = re.findall(r"\d{4}-\d{2}-\d{2}", value)
+            if not dates:
+                errors.append(f"{prefix}{label}必须写具体日期")
             for d in dates:
                 try:
                     dt.date.fromisoformat(d)
                 except ValueError:
                     errors.append(f"{prefix}{label}日期格式无效：{d}")
-            if not dates and not is_template and not any(x in value for x in ("待生成", "YYYY", "（", "(")):
-                errors.append(f"{prefix}{label}缺少日期或占位符")
 
-    # 顶层「路线校准记录」必须存在，并且表头含项目列。
-    cm = re.search(r"^## 路线校准记录\s*$", text, re.M)
-    if not cm:
-        errors.append("progress.md：缺少顶层「## 路线校准记录」栏目")
-    else:
-        ctail = text[cm.end():]
-        cnxt = re.search(r"^## ", ctail, re.M)
-        csection = ctail[:cnxt.start()] if cnxt else ctail
-        header = next((ln for ln in csection.splitlines() if ln.strip().startswith("| 日期")), None)
-        cells = table_cells(header) if header else None
-        if not cells:
-            errors.append("progress.md：路线校准记录缺少表头「| 日期 | 项目 | 触发 | 依据记录 | 调整 | 新预计 |」")
-        elif len(cells) < 6 or "项目" not in cells or "日期" not in cells or "触发" not in cells:
-            errors.append("progress.md：路线校准记录表头必须含 日期 / 项目 / 触发 / 依据记录 / 调整 / 新预计 六列")
     return errors
 
 
@@ -434,7 +545,7 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、逐项目学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 校准字段）、顶层路线校准记录、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、逐项目学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 完成度校准字段）、学习记录表、路线校准记录、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
     return 0
 
 

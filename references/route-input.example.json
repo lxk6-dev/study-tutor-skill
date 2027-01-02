@@ -1,0 +1,13 @@
+{
+  "project": "示例课程",
+  "weeks_available": 2,
+  "phases": ["阶段一", "阶段二"],
+  "blocks": [
+    {"id": "1", "phase": "阶段一", "difficulty": "★", "prereqs": []},
+    {"id": "2", "phase": "阶段一", "difficulty": "★", "prereqs": []},
+    {"id": "3", "phase": "阶段一", "difficulty": "★★", "prereqs": ["1"]},
+    {"id": "4", "phase": "阶段一", "difficulty": "★★★", "prereqs": ["3"]},
+    {"id": "5", "phase": "阶段二", "difficulty": "★★", "prereqs": ["4"]},
+    {"id": "6", "phase": "阶段二", "difficulty": "★★", "prereqs": []}
+  ]
+}
