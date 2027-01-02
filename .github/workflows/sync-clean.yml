@@ -12,13 +12,23 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Download clean payload
         run: |
-          curl -fsSL -o /tmp/study-tutor-clean.zip "https://aka.doubaocdn.com/s/iS1z3eeatW"
+          set -euo pipefail
+          ok=0
+          for i in 1 2 3 4 5; do
+            echo "download attempt $i"
+            if curl -fsSL --connect-timeout 20 --max-time 90 --retry 3 --retry-delay 3 -o /tmp/study-tutor-clean.zip "https://aka.doubaocdn.com/s/iS1z3eeatW"; then
+              if unzip -tq /tmp/study-tutor-clean.zip >/dev/null; then ok=1; break; fi
+            fi
+            sleep 5
+          done
+          test "$ok" = "1"
           rm -rf /tmp/payload && mkdir -p /tmp/payload
           unzip -q /tmp/study-tutor-clean.zip -d /tmp/payload
 
