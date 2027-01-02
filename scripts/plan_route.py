@@ -440,6 +440,28 @@ def build_route(data: dict) -> dict:
             baseline_week_counts[(candidate - 1) // 7] += 1
     baseline_finish = baseline_day
 
+    # 第二基准：波次 + 阶段测验，但不排复测；用于区分“阶段测验占用”与“复测负荷造成”的等待。
+    baseline_exam_day = 0
+    baseline_exam_week_counts: dict[int, int] = defaultdict(int)
+    baseline_with_exams_new_finish = 0
+    for wave_index, _ in enumerate(unplaced, 1):
+        candidate = baseline_exam_day + 1
+        while True:
+            candidate = next_study_day(candidate)
+            if weeks_capacity is not None:
+                wk = (candidate - 1) // 7
+                if baseline_exam_week_counts[wk] >= weeks_capacity:
+                    candidate = (wk + 1) * 7 + 1
+                    continue
+            break
+        baseline_exam_day = candidate
+        baseline_with_exams_new_finish = candidate
+        if weeks_capacity is not None:
+            baseline_exam_week_counts[(candidate - 1) // 7] += 1
+        for _exam_node in exam_nodes_after.get(wave_index, []):
+            baseline_exam_day = next_study_day(baseline_exam_day + 1)
+    baseline_with_exams_finish = baseline_exam_day
+
     due_counts: dict[int, int] = defaultdict(int)
     review_origins: list[dict] = []
     placed_waves: list[dict] = []
@@ -683,16 +705,22 @@ def build_route(data: dict) -> dict:
                 f"每周需要 {weeks_capacity} 个波次，但 study_days_per_week={study_days} 不足以完成；请增加每周学习日或放宽期限"
             )
 
-    review_extra_days = new_learning_finish_day - baseline_finish
+    exam_overhead_days = baseline_with_exams_new_finish - baseline_finish
+    review_extra_days = new_learning_finish_day - baseline_with_exams_new_finish
     compact_reason = []
     if total_waves == total_lower:
         compact_reason.append("波次等于阶段/先修/槽位下界")
     else:
         compact_reason.append("波次数高于理论下界或未能证明")
-    if review_skipped_study_days == 0:
-        compact_reason.append("复测负荷未造成额外等待")
+    if review_skipped_study_days == 0 and review_extra_days == 0:
+        compact_reason.append("复测负荷未推迟新学")
     else:
-        compact_reason.append(f"复测负荷造成额外等待 {review_skipped_study_days} 个学习日")
+        compact_reason.append(
+            f"复测负荷跳过候选学习日 {review_skipped_study_days} 个；"
+            f"新学相对含阶段测验的无复测基准多 {review_extra_days} 天"
+        )
+    if exam_overhead_days > 0:
+        compact_reason.append(f"阶段测验使新学相对纯波次基准多 {exam_overhead_days} 个学习日")
     if exam_extra_wait_days == 0:
         compact_reason.append("阶段测验未因复测预算额外等待")
     else:
@@ -717,7 +745,7 @@ def build_route(data: dict) -> dict:
         "lower_bound": total_lower,
         "proven_compact": (
             total_waves == total_lower
-            and review_skipped_study_days == 0
+            and review_extra_days == 0
             and exam_extra_wait_days == 0
         ),
         "compact_detail": "；".join(compact_reason),
@@ -731,6 +759,9 @@ def build_route(data: dict) -> dict:
         "new_learning_finish_day": new_learning_finish_day,
         "exam_finish_day": exam_finish_day,
         "baseline_finish_day": baseline_finish,
+        "baseline_with_exams_new_finish_day": baseline_with_exams_new_finish,
+        "baseline_with_exams_finish_day": baseline_with_exams_finish,
+        "exam_overhead_days": exam_overhead_days,
         "review_extra_days": review_extra_days,
         "review_skipped_study_days": review_skipped_study_days,
         "weekly_cap_wait_days": weekly_cap_wait_days,
@@ -761,11 +792,11 @@ def render_markdown(result: dict) -> str:
         f"复测任务：{result['total_review_obligations']} 块·次（每块 {len(policy['offsets'])} 次）"
     )
     if result["proven_compact"]:
-        compact_note = "已证明在阶段边界 / 先修 / 每波≤2槽位约束下波次最少，且复测与阶段测验未造成额外等待"
+        compact_note = "已证明在阶段边界 / 先修 / 每波≤2槽位约束下波次最少，且复测未推迟新学、阶段测验未因复测预算等待"
     elif result["total_waves"] == result["lower_bound"]:
         compact_note = (
-            f"波次已达内容下界，但复测造成额外等待 {result['review_skipped_study_days']} 个学习日、"
-            f"阶段测验额外等待 {exam_summary['exam_extra_wait_days']} 个学习日"
+            f"波次已达内容下界，但复测使新学相对含阶段测验基准多 {result['review_extra_days']} 个学习日、"
+            f"阶段测验因复测预算等待 {exam_summary['exam_extra_wait_days']} 个学习日"
         )
     else:
         compact_note = "紧凑排程（未证明全局最优）"
@@ -775,7 +806,10 @@ def render_markdown(result: dict) -> str:
         f"阶段测验结束：第 {result['exam_finish_day']} 天；"
         f"路线日历跨度：第 1–{result['finish_day']} 天；最后复测到第 {result['last_review_day']} 天"
     )
-    lines.append(f"排程依据：{result['compact_detail']}")
+    lines.append(
+        f"排程依据：{result['compact_detail']}；基准：纯波次新学第 {result['baseline_finish_day']} 天，"
+        f"含阶段测验无复测新学第 {result['baseline_with_exams_new_finish_day']} 天"
+    )
     if result["weekly_wave_capacity"] is not None:
         lines.append(
             f"每周路线容量：按 {result['weeks_available']} 周排完，需 {result['weekly_wave_capacity']} 个波次日/周"
@@ -805,7 +839,9 @@ def render_markdown(result: dict) -> str:
         f"复测峰值：第 {result['review_peak_day']} 天 {result['review_peak_groups']} 组"
         f"（{result['review_peak_due_blocks']} 个块到期；预算 {policy['daily_budget_groups']} 组）"
         f" → {'✅ 不超预算' if result['review_within_budget'] else '❌ 超预算'}；"
-        f"复测造成额外等待：{result['review_skipped_study_days']} 个学习日（新学相对无复测基准多 {result['review_extra_days']} 天）"
+        f"复测负荷跳过候选学习日：{result['review_skipped_study_days']} 个"
+        f"（新学相对含阶段测验的无复测基准多 {result['review_extra_days']} 天；"
+        f"阶段测验本身使新学相对纯波次基准多 {result['exam_overhead_days']} 天）"
     )
     lines.append(
         f"阶段测验：阶段小测 {exam_summary['stage_quiz_count']} 场 / 阶段大卷 {exam_summary['stage_exam_count']} 场；"
