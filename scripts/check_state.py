@@ -230,6 +230,42 @@ def check_new_rules(root: Path) -> list[str]:
     return errors
 
 
+def check_learning_route(root: Path) -> list[str]:
+    """检查 progress.md 的「学习路线契约」栏目与关键字段。"""
+    errors: list[str] = []
+    path = root / "state" / "progress.md"
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^## 学习路线契约\s*$", text, re.M)
+    if not m:
+        return ["progress.md：缺少「## 学习路线契约」栏目"]
+    tail = text[m.end():]
+    nxt = re.search(r"^## ", tail, re.M)
+    section = tail[:nxt.start()] if nxt else tail
+    required = ("范围：", "总块数：", "路线容量：", "每日新块上限：", "复测预算：", "新学红线：", "结课验收：", "本周已开新块：")
+    for label in required:
+        if label not in section:
+            errors.append(f"progress.md：学习路线契约缺少字段「{label}」")
+    for m2 in re.finditer(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", section):
+        used, cap = int(m2.group(1)), int(m2.group(2))
+        if used > cap:
+            errors.append(f"progress.md：学习路线契约本周已开新块 {used}/{cap} 超过容量")
+    for label in ("新学红线：", "结课验收："):
+        for line in section.splitlines():
+            if label not in line:
+                continue
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", line)
+            for d in dates:
+                try:
+                    dt.date.fromisoformat(d)
+                except ValueError:
+                    errors.append(f"progress.md：{label}日期格式无效：{d}")
+            if not dates and not any(x in line for x in ("待生成", "YYYY", "（", "(")):
+                errors.append(f"progress.md：{label}缺少日期或占位符")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查 study-tutor 状态文件")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -246,6 +282,7 @@ def main() -> int:
     prog_errors, prog_summary = check_progress(root)
     errors += prog_errors
     errors += check_new_rules(root)
+    errors += check_learning_route(root)
 
     # 题库统计（当前非归档题）
     blocks: dict[str, dict[str, int]] = collections.defaultdict(lambda: {"total": 0, "review": 0, "diagnostic": 0, "d0": 0})
@@ -276,7 +313,7 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习路线契约、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
     return 0
 
 
