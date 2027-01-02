@@ -230,53 +230,160 @@ def check_new_rules(root: Path) -> list[str]:
     return errors
 
 
+def _route_projects(section: str) -> list[tuple[str, str]]:
+    """把「## 学习路线契约」按 ### 项目标题拆成独立项目块。"""
+    projects: list[tuple[str, str]] = []
+    name: str | None = None
+    buf: list[str] = []
+    for line in section.splitlines():
+        m = re.match(r"^###\s+(.+?)\s*$", line)
+        if m:
+            if name is not None:
+                projects.append((name, "\n".join(buf)))
+            name = m.group(1).strip()
+            buf = []
+        elif name is not None:
+            buf.append(line)
+    if name is not None:
+        projects.append((name, "\n".join(buf)))
+    return projects
+
+
+def _route_field(project_text: str, label: str) -> str | None:
+    for line in project_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and label in stripped:
+            return stripped
+    return None
+
+
+def _route_value(line: str, label: str) -> str:
+    return line.split(label, 1)[1].strip() if label in line else ""
+
+
 def check_learning_route(root: Path) -> list[str]:
-    """检查 progress.md 的「学习路线契约」栏目与关键字段。"""
+    """按项目检查 progress.md 的「学习路线契约」，并检查顶层路线校准记录。"""
     errors: list[str] = []
     path = root / "state" / "progress.md"
     if not path.exists():
         return []
     text = path.read_text(encoding="utf-8")
+    is_template = "progress — study-tutor 进度（空白模板）" in text
     m = re.search(r"^## 学习路线契约\s*$", text, re.M)
     if not m:
         return ["progress.md：缺少「## 学习路线契约」栏目"]
     tail = text[m.end():]
     nxt = re.search(r"^## ", tail, re.M)
     section = tail[:nxt.start()] if nxt else tail
-    required = (
-        "范围：", "总块数：", "路线容量：", "每日新块上限：", "复测预算：",
-        "新学红线：", "结课验收：", "本周已开新块：",
-        "内容画像：", "专项目标与验收：", "内容块与概念清单：", "前置依赖：",
-        "块负荷", "过关证据：", "复测制度：", "排班约束：", "自动记录与校准：",
-        "路线阶段：", "自动记录来源：", "校准节拍：", "上次校准：",
+    projects = _route_projects(section)
+    if not projects:
+        return ["progress.md：学习路线契约下没有「### 项目名」路线块"]
+
+    top_labels = (
+        "范围：", "总块数：", "启动日：", "路线容量：", "每日新块上限：", "复测预算：",
+        "新学红线：", "结课验收：", "本周已开新块：", "内容画像：", "路线阶段：",
+        "自动记录来源：", "校准节拍：", "上次校准：", "状态：",
     )
-    for label in required:
-        if label not in section:
-            errors.append(f"progress.md：学习路线契约缺少字段「{label}」")
-    for line in section.splitlines():
-        if "路线阶段：" in line and not any(x in line for x in ("初稿", "已校准", "待校准")):
-            errors.append("progress.md：学习路线契约「路线阶段」必须写明 内容快速路线初稿 / 待校准 / 专项个人路线（已校准）")
-        if "上次校准：" in line:
-            if not re.search(r"\d{4}-\d{2}-\d{2}", line) and not any(
-                x in line for x in ("未校准", "待校准", "YYYY", "（", "(")
-            ):
-                errors.append("progress.md：学习路线契约「上次校准」必须写日期或 未校准 / 待校准")
-    for m2 in re.finditer(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", section):
-        used, cap = int(m2.group(1)), int(m2.group(2))
-        if used > cap:
-            errors.append(f"progress.md：学习路线契约本周已开新块 {used}/{cap} 超过容量")
-    for label in ("新学红线：", "结课验收："):
-        for line in section.splitlines():
-            if label not in line:
+    profile_labels = (
+        "专项目标与验收：", "内容块与概念清单：", "前置依赖：", "块负荷",
+        "过关证据：", "复测制度：", "排班约束：", "自动记录与校准：",
+    )
+
+    for project_name, project_text in projects:
+        prefix = f"progress.md：学习路线契约「{project_name}」"
+        for label in top_labels:
+            line = _route_field(project_text, label)
+            if line is None:
+                errors.append(f"{prefix}缺少字段「{label}」")
                 continue
-            dates = re.findall(r"\d{4}-\d{2}-\d{2}", line)
+            value = _route_value(line, label)
+            if not value and not is_template and label != "内容画像：":
+                errors.append(f"{prefix}字段「{label}」为空")
+
+        pm = re.search(r"^- 内容画像：\s*$", project_text, re.M)
+        if pm:
+            ptail = project_text[pm.end():]
+            pnext = re.search(r"^- ", ptail, re.M)
+            profile_block = ptail[:pnext.start()] if pnext else ptail
+            for label in profile_labels:
+                line = next((ln.strip() for ln in profile_block.splitlines() if label in ln), None)
+                if line is None:
+                    errors.append(f"{prefix}内容画像缺少字段「{label}」")
+                    continue
+                value = _route_value(line, label)
+                if not value and not is_template:
+                    errors.append(f"{prefix}内容画像字段「{label}」为空")
+        else:
+            errors.append(f"{prefix}缺少「内容画像：」小标题")
+
+        stage_line = _route_field(project_text, "路线阶段：")
+        stage = _route_value(stage_line, "路线阶段：") if stage_line else ""
+        if stage:
+            if "初稿" in stage and "已校准" in stage:
+                errors.append(f"{prefix}路线阶段不能同时写初稿和已校准，只能选一个")
+            elif stage.startswith("内容快速路线初稿"):
+                pass
+            elif stage.startswith("专项个人路线（已校准"):
+                sm = re.search(r"已校准\s*(\d{4}-\d{2}-\d{2})", stage)
+                if not sm:
+                    errors.append(f"{prefix}「已校准」路线阶段必须写日期：专项个人路线（已校准 YYYY-MM-DD）")
+                else:
+                    try:
+                        dt.date.fromisoformat(sm.group(1))
+                    except ValueError:
+                        errors.append(f"{prefix}路线阶段已校准日期无效：{sm.group(1)}")
+                last = _route_field(project_text, "上次校准：")
+                last_val = _route_value(last, "上次校准：") if last else ""
+                if not re.search(r"\d{4}-\d{2}-\d{2}", last_val):
+                    errors.append(f"{prefix}标为已校准时，上次校准必须写具体日期")
+            else:
+                errors.append(f"{prefix}路线阶段只能写 内容快速路线初稿 或 专项个人路线（已校准 YYYY-MM-DD）")
+
+        last_line = _route_field(project_text, "上次校准：")
+        if last_line:
+            last_val = _route_value(last_line, "上次校准：")
+            date_match = re.search(r"\d{4}-\d{2}-\d{2}", last_val)
+            if date_match:
+                try:
+                    dt.date.fromisoformat(date_match.group(0))
+                except ValueError:
+                    errors.append(f"{prefix}上次校准日期无效：{date_match.group(0)}")
+            elif not any(x in last_val for x in ("未校准", "待校准", "YYYY", "（", "(")):
+                errors.append(f"{prefix}上次校准必须写日期或 未校准 / 待校准")
+
+        for m2 in re.finditer(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", project_text):
+            used, cap = int(m2.group(1)), int(m2.group(2))
+            if used > cap:
+                errors.append(f"{prefix}本周已开新块 {used}/{cap} 超过容量")
+
+        for label in ("新学红线：", "结课验收："):
+            line = _route_field(project_text, label)
+            if not line:
+                continue
+            value = _route_value(line, label)
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", value)
             for d in dates:
                 try:
                     dt.date.fromisoformat(d)
                 except ValueError:
-                    errors.append(f"progress.md：{label}日期格式无效：{d}")
-            if not dates and not any(x in line for x in ("待生成", "YYYY", "（", "(")):
-                errors.append(f"progress.md：{label}缺少日期或占位符")
+                    errors.append(f"{prefix}{label}日期格式无效：{d}")
+            if not dates and not is_template and not any(x in value for x in ("待生成", "YYYY", "（", "(")):
+                errors.append(f"{prefix}{label}缺少日期或占位符")
+
+    # 顶层「路线校准记录」必须存在，并且表头含项目列。
+    cm = re.search(r"^## 路线校准记录\s*$", text, re.M)
+    if not cm:
+        errors.append("progress.md：缺少顶层「## 路线校准记录」栏目")
+    else:
+        ctail = text[cm.end():]
+        cnxt = re.search(r"^## ", ctail, re.M)
+        csection = ctail[:cnxt.start()] if cnxt else ctail
+        header = next((ln for ln in csection.splitlines() if ln.strip().startswith("| 日期")), None)
+        cells = table_cells(header) if header else None
+        if not cells:
+            errors.append("progress.md：路线校准记录缺少表头「| 日期 | 项目 | 触发 | 依据记录 | 调整 | 新预计 |」")
+        elif len(cells) < 6 or "项目" not in cells or "日期" not in cells or "触发" not in cells:
+            errors.append("progress.md：路线校准记录表头必须含 日期 / 项目 / 触发 / 依据记录 / 调整 / 新预计 六列")
     return errors
 
 
@@ -327,7 +434,7 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 校准字段）、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、逐项目学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 校准字段）、顶层路线校准记录、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
     return 0
 
 
