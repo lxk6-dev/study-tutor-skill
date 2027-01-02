@@ -243,10 +243,24 @@ def check_learning_route(root: Path) -> list[str]:
     tail = text[m.end():]
     nxt = re.search(r"^## ", tail, re.M)
     section = tail[:nxt.start()] if nxt else tail
-    required = ("范围：", "总块数：", "路线容量：", "每日新块上限：", "复测预算：", "新学红线：", "结课验收：", "本周已开新块：")
+    required = (
+        "范围：", "总块数：", "路线容量：", "每日新块上限：", "复测预算：",
+        "新学红线：", "结课验收：", "本周已开新块：",
+        "内容画像：", "专项目标与验收：", "内容块与概念清单：", "前置依赖：",
+        "块负荷", "过关证据：", "复测制度：", "排班约束：", "自动记录与校准：",
+        "路线阶段：", "自动记录来源：", "校准节拍：", "上次校准：",
+    )
     for label in required:
         if label not in section:
             errors.append(f"progress.md：学习路线契约缺少字段「{label}」")
+    for line in section.splitlines():
+        if "路线阶段：" in line and not any(x in line for x in ("初稿", "已校准", "待校准")):
+            errors.append("progress.md：学习路线契约「路线阶段」必须写明 内容快速路线初稿 / 待校准 / 专项个人路线（已校准）")
+        if "上次校准：" in line:
+            if not re.search(r"\d{4}-\d{2}-\d{2}", line) and not any(
+                x in line for x in ("未校准", "待校准", "YYYY", "（", "(")
+            ):
+                errors.append("progress.md：学习路线契约「上次校准」必须写日期或 未校准 / 待校准")
     for m2 in re.finditer(r"本周已开新块：\s*(\d+)\s*/\s*(\d+)", section):
         used, cap = int(m2.group(1)), int(m2.group(2))
         if used > cap:
@@ -313,7 +327,7 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习路线契约、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
+    print("\n✅ check_state 通过：概念状态、前置关系、题库列数、题号唯一性、概念引用、进度基础字段、学习路线契约（含内容画像 8 项 / 路线阶段 / 自动记录 / 校准字段）、学习小结 / 间隔调整记录 / 月度抽测 / 预猜生效边界均正常。")
     return 0
 
 
